@@ -80,3 +80,90 @@ function Logs([string]$servico, [string]$filtro = '2PC_', [string]$desde = '2m')
 }
 
 Entrar
+
+# ---- Parte D: injecao de falhas -------------------------------------------------------------
+# Nas funcoes que chamam docker, $ErrorActionPreference volta a 'Continue' (escopo da funcao):
+# no PowerShell 5.1 o progresso que o docker escreve no stderr viraria excecao com 'Stop'.
+
+function Lider-Vista([int]$agencia) {
+    try { (Invoke-RestMethod -Uri "$(Url $agencia)/bully/lider" -TimeoutSec 2).liderAtual } catch { 'fora do ar' }
+}
+
+function Esperar-Lider([int]$lider = 2, [int]$segundos = 90) {
+    $limite = (Get-Date).AddSeconds($segundos)
+    while ((Get-Date) -lt $limite) {
+        $vistos = 0..2 | ForEach-Object { Lider-Vista $_ }
+        if (@($vistos | Where-Object { "$_" -eq "$lider" }).Count -eq 3) { return }
+        Start-Sleep 1
+    }
+    Write-Host "AVISO: as agencias nao convergiram para a lider $lider" -ForegroundColor Yellow
+}
+
+# Liga FALHA_2PC numa agencia: apaga o marcador antigo e recria o container com a variavel.
+function Ativar-Falha([int]$agencia, [string]$ponto) {
+    $ErrorActionPreference = 'Continue'
+    docker compose exec -T "agencia-$agencia" sh -c 'rm -f /dados/falha-*' 2>&1 | Out-Null
+    Set-Item -Path "Env:FALHA_2PC_$agencia" -Value $ponto
+    docker compose up -d "agencia-$agencia" 2>&1 | Out-Null
+    Esperar-Saude
+    Esperar-Lider 2
+    "FALHA_2PC_$agencia=$ponto (container agencia-$agencia recriado com a falha armada)"
+}
+
+function Desativar-Falhas {
+    $ErrorActionPreference = 'Continue'
+    foreach ($ag in 0, 1, 2) { Remove-Item "Env:FALHA_2PC_$ag" -ErrorAction SilentlyContinue }
+    docker compose up -d agencia-0 agencia-1 agencia-2 2>&1 | Out-Null
+}
+
+function Compose([string[]]$argumentos) {
+    $ErrorActionPreference = 'Continue'
+    docker compose @argumentos 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match '\S' }
+}
+
+function Estado-Docker([string]$servico) {
+    $ErrorActionPreference = 'Continue'
+    $id = docker compose ps -a -q $servico 2>$null
+    docker inspect -f "$servico : {{.State.Status}} (reinicios automaticos: {{.RestartCount}})" $id 2>$null
+}
+
+function Linhas-Eventos([int]$agencia, [string]$filtro) {
+    $ErrorActionPreference = 'Continue'
+    docker compose exec -T "agencia-$agencia" sh -c "grep -h '$filtro' /dados/eventos-agencia-$agencia.jsonl" 2>$null
+}
+
+# Espera o evento $tipo da transacao $txId aparecer no log de uma agencia.
+function Esperar-Evento([int]$agencia, [string]$tipo, [string]$txId, [int]$segundos = 90) {
+    $limite = (Get-Date).AddSeconds($segundos)
+    while ((Get-Date) -lt $limite) {
+        if (Linhas-Eventos $agencia $txId | Where-Object { $_ -match "`"$tipo`"" }) { return $true }
+        Start-Sleep 2
+    }
+    Write-Host "AVISO: $tipo de $txId nao apareceu na agencia $agencia" -ForegroundColor Yellow
+    $false
+}
+
+# txId da ultima transacao em que a Agencia 0 votou SIM (o cliente pode ficar sem resposta
+# quando a lider cai; a Agencia 0 continua no ar e guarda o voto no log).
+function Ultima-Tx {
+    $linha = Linhas-Eventos 0 '2PC_VOTO_SIM' | Select-Object -Last 1
+    ($linha | ConvertFrom-Json).detalhes.txId
+}
+
+function TxId([string]$resposta) {
+    if ($resposta -match '"txId":"([0-9a-f-]{36})"') { return $Matches[1] }
+    $null
+}
+
+# Linha do tempo da transacao, juntando o log (.jsonl) das tres agencias em ordem de hora.
+function Eventos-Tx([string]$txId) {
+    if (-not $txId) { return "txId nao encontrado" }
+    $linhas = foreach ($ag in 0, 1, 2) { Linhas-Eventos $ag $txId }
+    $linhas | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json } | Sort-Object horaParede |
+        ForEach-Object {
+            $d = ($_.detalhes.PSObject.Properties | Where-Object Name -ne 'txId' |
+                ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '
+            '{0} {1} [{2}] {3} {4}' -f $_.horaParede.Substring(11, 12), $_.agencia,
+                ($_.timestampVetorial -join ','), $_.tipo, $d
+        }
+}
