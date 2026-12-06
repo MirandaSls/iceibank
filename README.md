@@ -55,9 +55,12 @@ iceibank/
 
 | Precisa | Para quê | Como conferir |
 |---|---|---|
-| **JDK 21** (obrigatório) | backend das agências | `java -version` mostra 21 ou maior |
+| **Docker Desktop** (Sprint 4) | agências, RabbitMQ e LocalStack em containers | `docker compose version` |
+| **JDK 21** (Sprints 1 a 3) | backend das agências rodando direto no Windows | `java -version` mostra 21 ou maior |
 | **Git** | baixar o projeto | `git --version` |
 | RabbitMQ (opcional) | só para transferência **entre** agências | Docker Desktop **ou** uma URL do CloudAMQP |
+| Node.js 18+ (opcional) | `transacoes.js` (estado das transações 2PC) | `node --version` |
+| Conta LocalStack (opcional) | Parte F do Sprint 4 (comprovantes na nuvem local) | token em <https://app.localstack.cloud> (plano Hobby) |
 | Flutter SDK (opcional) | só para rodar o app mobile | `flutter doctor` |
 
 **Não precisa** instalar Maven (o projeto traz o Maven Wrapper) nem Python/Node (o frontend é servido
@@ -110,7 +113,15 @@ O script:
 4. abre **3 janelas**, uma por agência (portas **4145**, **4146**, **4147**), com o sprint no título;
 5. abre 1 janela servindo o frontend **daquele sprint** em **<http://localhost:5500>** e abre o
    navegador;
-6. **Sprint 3:** mostra quem é a líder em cada agência (deve ser a **Agência 2**).
+6. **Sprint 3:** mostra quem é a líder em cada agência (deve ser a **Agência 2**);
+   **Sprint 4:** espera o `GET /saude` de cada agência e mostra a líder.
+
+No Sprint 4 os passos 2 a 4 são substituídos pelo `docker compose`. Antes da primeira vez, crie o
+`.env` na raiz:
+
+```powershell
+Copy-Item .env.example .env   # e troque TOKEN_INTERNO e ICEIBANK_JWT_SECRET
+```
 
 Login: **`ana` / `senha123`** (também `bruno` e `carla`), em todos os sprints.
 
@@ -134,6 +145,28 @@ e extraia o conteúdo da pasta de dentro do ZIP em `.sprints\sprint-1` (ou `-2`)
 | 2 | Linha do tempo com eventos concorrentes | `scripts\linha-do-tempo.bat 2` |
 | 3 | Líder e failover | feche a janela da Agência 2; em ~4 s a Agência 1 vira líder |
 | 3 | Histórico de lideranças | `scripts\historico-lideranca.bat` |
+| 4 | 2PC: COMMIT e ABORT sem efeito residual | `scripts\sprint4-2pc-commit.ps1` e `05-2pc-abort.ps1` |
+| 4 | Persistência | `docker compose restart agencia-0`: o saldo continua (volume `dados-0`) |
+| 4 | Cenários de falha e bloqueio | `scripts\sprint4` a `08` (injetam `FALHA_2PC` e mostram a linha do tempo da transação) |
+| 4 | Estado das transações | `cd 01-backend-agencias; $env:TOKEN_INTERNO="<do .env>"; node transacoes.js` |
+| 4 | Comprovantes na nuvem | ver "LocalStack" abaixo; roteiros `scripts\sprint4	` a `14` |
+
+Cada roteiro de `scripts\sprint4\` gera um print de `05-evidencias/sprint4/`; o passo a passo está em
+[`05-evidencias/sprint4/COMO-GERAR.md`](05-evidencias/sprint4/COMO-GERAR.md).
+
+#### LocalStack (Sprint 4, Parte F)
+
+Com `LOCALSTACK_AUTH_TOKEN` no `.env`:
+
+```powershell
+docker compose --profile nuvem up -d
+docker compose exec localstack sh /scripts/init.sh   # cria SNS, SQS, Lambdas, S3, DynamoDB e API Gateway
+# comprovante de uma transferencia:
+Invoke-RestMethod http://localhost:4566/restapis/iceibank/dev/_user_request_/comprovantes/<txId>
+```
+
+O LocalStack não guarda estado: depois de reiniciá-lo, rode o `init.sh` de novo. Sem ele, as
+transferências funcionam normalmente; só o comprovante não é gerado.
 
 #### Usando CloudAMQP em vez de Docker
 
@@ -148,7 +181,18 @@ powershell -ExecutionPolicy Bypass -File scripts\iniciar-tudo.ps1
 Sem RabbitMQ nenhum, o sistema sobe e quase tudo funciona (login, contas, depósito, saque,
 transferência na mesma agência, eleição de líder); só a transferência **entre** agências responde 502.
 
-### 4. Subir tudo (jeito manual, um terminal por processo)
+### 4. Subir tudo (jeito manual)
+
+Sprint 4 (containers):
+
+```powershell
+docker compose up --build -d          # 3 agencias + RabbitMQ
+docker compose ps                     # todas "healthy"
+docker compose logs -f agencia-2      # log da lider
+docker compose down                   # para (os volumes, e as contas, ficam)
+```
+
+Sem Docker, um terminal por processo (o `TOKEN_INTERNO` precisa ser o mesmo nas três):
 
 ```powershell
 # compilar uma vez
@@ -156,9 +200,9 @@ cd 01-backend-agencias
 .\mvnw.cmd clean package -DskipTests
 
 # Terminais 1, 2 e 3 (a partir de 01-backend-agencias)
-$env:AGENCIA_ID=0; java -jar target\iceibank-agencia-2.0.0.jar
-$env:AGENCIA_ID=1; java -jar target\iceibank-agencia-2.0.0.jar
-$env:AGENCIA_ID=2; java -jar target\iceibank-agencia-2.0.0.jar
+$env:TOKEN_INTERNO="troque-este-segredo"; $env:AGENCIA_ID=0; java -jar target\iceibank-agencia-4.0.0.jar
+$env:TOKEN_INTERNO="troque-este-segredo"; $env:AGENCIA_ID=1; java -jar target\iceibank-agencia-4.0.0.jar
+$env:TOKEN_INTERNO="troque-este-segredo"; $env:AGENCIA_ID=2; java -jar target\iceibank-agencia-4.0.0.jar
 
 # Terminal 4 (a partir da raiz) - frontend
 powershell -ExecutionPolicy Bypass -File scripts\servidor-frontend.ps1
@@ -174,8 +218,10 @@ Abra <http://localhost:5500>.
 | Líder em cada agência | `4145..4147 \| % { Invoke-RestMethod "http://localhost:$_/bully/lider" }` |
 | Failover | feche a janela da **Agência 2**; em ~4 s a Agência 1 vira líder |
 | Linha do tempo do sprint | `scripts\linha-do-tempo.bat 1` (ou `2`, ou `3`) |
+| Saúde das agências (Sprint 4) | `4145..4147 \| % { Invoke-RestMethod "http://localhost:$_/saude" }` |
+| Derrubar / voltar a líder (Sprint 4) | `docker compose stop agencia-2` / `docker compose start agencia-2` |
 | Histórico de lideranças | `scripts\historico-lideranca.bat` |
-| Testes automatizados (89 JUnit) | `scripts\rodar-testes.bat` |
+| Testes automatizados (122 JUnit) | `scripts\rodar-testes.bat` |
 | Painel do RabbitMQ (Docker) | <http://localhost:15672> (guest / guest) |
 
 ### 6. App Flutter (opcional)
@@ -203,7 +249,11 @@ completo em [`03-app-mobile-flutter/README.md`](03-app-mobile-flutter/README.md)
 | "Nao consegui extrair o commit ... do Sprint N" | rode `git pull` na raiz do projeto e tente de novo |
 | Transferência entre agências dá 502 | RabbitMQ fora: suba o Docker ou defina `RABBITMQ_URL` |
 | Navegador mostra "Failed to fetch" | agência daquela porta não está no ar (veja a janela dela) |
-| Contas sumiram | o estado é em memória: reiniciar a agência zera as contas (é proposital) |
+| Contas sumiram (Sprints 1 a 3) | o estado é em memória: reiniciar a agência zera as contas (é proposital). No Sprint 4 o estado fica no volume e só some com `docker compose down -v` |
+| Agência não sobe: "TOKEN_INTERNO" | falta o `.env` (Docker) ou a variável `TOKEN_INTERNO` (jar): ela não tem valor padrão de propósito |
+| `docker compose` reclama de variável obrigatória | crie o `.env` a partir do `.env.example` |
+| Transferência volta 422 | o 2PC abortou: veja `motivos` (saldo insuficiente, conta inexistente ou agência fora do ar) |
+| Transferência volta 503 | a líder caiu no meio: o resultado é incerto, consulte o saldo antes de repetir |
 
 ---
 

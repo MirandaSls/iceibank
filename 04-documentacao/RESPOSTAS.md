@@ -1486,7 +1486,13 @@ Desvios, cada um com o motivo:
   transferência abortou por "não respondeu a tempo", mas os participantes resolveram consultando a
   coordenadora e nada ficou inconsistente. Por isso o compose usa `ICEIBANK_2PC_TIMEOUT_MS=5000`.
 
-Uso de IA: _declaração a ser preenchida pelo aluno._
+### Uso de ferramentas de IA
+
+Usei o Claude (Anthropic) como apoio para estruturar e escrever código, testes, roteiros de
+demonstração e esta documentação. Todo o código entregue foi executado e verificado: 122 testes
+automatizados do backend e 34 do app Flutter passando, e os 5 cenários de falha, o bloqueio e o
+fluxo do LocalStack rodados de verdade contra os containers (prints em `05-evidencias/sprint4/`,
+cada um com `Get-Date`). Declaro o uso e sou capaz de explicar e defender qualquer trecho da entrega.
 
 ## S4.1 Funcionalidade adicional — `GET /saude` no healthcheck do compose
 
