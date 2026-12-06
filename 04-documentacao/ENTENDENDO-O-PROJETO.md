@@ -583,3 +583,145 @@ Comandos e endpoints estão no `README.md` da raiz; o roteiro dos prints, em
   credencial de serviço, como a do `creditar-remoto` do Sprint 1.
 - A falha conhecida do capítulo 5 (débito sem crédito) finalmente ganha dono: a transação
   distribuída coordenada pela líder.
+
+---
+
+## 13. Sprint 4 — o dinheiro não pode sumir nem nascer
+
+O capítulo 5 deixou uma dívida: no Sprint 1 a transferência entre agências debitava e depois
+pedia o crédito por HTTP; no Sprint 2 debitava e publicava no RabbitMQ. Nos dois, se o outro lado
+falhasse, o débito já tinha acontecido. O Sprint 4 paga essa dívida com **Two-Phase Commit (2PC)**
+e, para o 2PC fazer sentido, põe três coisas por baixo: estado em disco, containers que reiniciam
+sozinhos e uma senha entre as agências.
+
+### 13.1 A analogia do casamento
+
+O 2PC é um casamento no cartório. O juiz (a **coordenadora**, que é a líder do Bully) pergunta a
+cada noivo: "aceita?". Quem diz "sim" não pode mais desistir sozinho, mesmo que o juiz demore para
+voltar do café. Só quando **todos** disseram sim o juiz escreve "casados" no livro, e só então
+avisa. Se alguém disse "não", ou não respondeu, o juiz escreve "não houve casamento".
+
+No ICEIBank:
+
+| Casamento | 2PC no código |
+|---|---|
+| "Aceita?" | `POST /2pc/preparar` (fase 1) |
+| "Sim" | o participante **reserva** o valor (`Conta.reservar`) e grava `PREPARADO` no disco |
+| "Não" | saldo disponível insuficiente ou conta inexistente → `2PC_VOTO_NAO` com motivo |
+| O juiz escreve no livro | `coord.decisao = COMMIT/ABORT` + `estado.salvar()` (o ponto sem volta) |
+| "Pode beijar" | `POST /2pc/decidir` (fase 2): débito efetivado/crédito aplicado, ou reserva solta |
+| Noivo que sumiu depois do sim | participante em dúvida → pergunta ao juiz (`GET /2pc/status/{txId}`) |
+
+### 13.2 Por que disco antes de tudo
+
+O 2PC é uma sequência de **promessas**. Promessa guardada só na memória morre junto com o processo.
+Até o Sprint 3, reiniciar uma agência zerava as contas, e era aceitável, porque ninguém prometia
+nada a ninguém. Agora um participante que votou SIM e reiniciou sem lembrar disso quebraria a
+transação ao meio.
+
+Por isso cada agência grava tudo em `estado-agencia-N.json`, e grava do jeito certo: escreve um
+`.tmp` inteiro, força para o disco (`FileChannel.force`) e renomeia (`ATOMIC_MOVE`). É como
+reescrever uma página do caderno numa folha nova e só trocar quando ela estiver pronta: se a
+caneta falhar no meio, a página antiga continua lá, inteira. Escrever direto por cima é rasurar a
+página original. Se cair no meio, sobra um borrão que ninguém lê.
+
+Detalhe que parece bobo e não é: contas, coordenações e participações ficam no **mesmo** arquivo.
+"Debitei 10" e "marquei a participação como COMMITADA" vão para o disco na mesma escrita. Com dois
+arquivos haveria um instante em que um foi gravado e o outro não, que é justamente o tipo de estado
+que o 2PC existe para evitar.
+
+### 13.3 Containers: o reinício vira parte do protocolo
+
+`docker-compose.yml` sobe as três agências e o RabbitMQ. Cada agência tem:
+
+- **volume** `dados-N` montado em `/dados`: o container morre, o disco fica;
+- **`restart: on-failure`**: caiu com erro, o Docker sobe de novo. Na Parte D isso é a "recuperação
+  automática": a agência volta, lê o disco e continua de onde parou;
+- **healthcheck** chamando `GET /saude` (a funcionalidade extra), para o `docker compose ps` só
+  dizer `healthy` quando o Spring realmente está atendendo.
+
+As falhas da Parte D são injetadas com `FALHA_2PC=<ponto>`. Ao passar pelo ponto a agência grava um
+marcador no volume e chama `Runtime.halt(1)`, que é a morte mais brusca que a JVM permite (não roda
+nem o `@PreDestroy`). O marcador serve para ela não cair de novo em loop quando o Docker a
+reiniciar.
+
+### 13.4 Os cinco jeitos de dar errado (e o que salva cada um)
+
+| Cenário | O que acontece | Quem salva |
+|---|---|---|
+| 1. Participante fora antes | ele não responde → voto NÃO por timeout → ABORT | a regra "timeout = NÃO" |
+| 2. Participante cai depois do SIM | a coordenadora aborta; ele volta com `PREPARADO` no disco | a consulta à coordenadora (`2PC_RESOLVIDA_POR_CONSULTA`) |
+| 3. Coordenadora cai antes de decidir | reservas presas por alguns segundos | **aborto presumido** ao voltar (`2PC_ABORTO_PRESUMIDO`) |
+| 4. Coordenadora cai depois de gravar COMMIT | cliente recebe 503, mas… | a decisão está no disco: ao voltar, reentrega COMMIT |
+| 5. Coordenadora cai e **fica** fora | reserva presa, saque recusado (422) | ninguém, até ela voltar: é o **bloqueio** do 2PC |
+
+O cenário 5 é a lição mais importante: o 2PC escolhe **segurança** (nunca um saldo errado) em vez de
+**vivacidade** (sempre terminar). Mesmo com o Bully elegendo a agência 1 como nova líder, as
+participações continuam perguntando à agência 2, porque só ela sabe o que decidiu. Se a nova líder
+respondesse "não conheço, então ABORT", poderia contradizer um COMMIT que a antiga já tinha
+entregue à outra ponta.
+
+Em todos os cinco, a soma dos saldos das contas 0, 1 e 2 ficou em 3000 e nenhuma reserva sobrou no
+fim. Os prints estão em `05-evidencias/sprint4/` e os trechos de log no `RESPOSTAS.md` (S4.5).
+
+### 13.5 Token interno: a senha da cozinha
+
+As rotas `/2pc/*` e `/bully/eleicao|coordenador` movem dinheiro e trocam a líder, então não podem
+ficar abertas como no Sprint 3. Agora exigem o cabeçalho `x-token-interno` com um segredo que só as
+agências conhecem (vem do `.env`, que não vai para o Git). É a porta da cozinha do restaurante:
+cliente entra pelo salão (JWT), funcionário entra pelos fundos com a chave. `GET /bully/lider` e
+`GET /saude` continuam públicos porque só informam. A comparação usa `MessageDigest.isEqual`
+(tempo constante), para ninguém descobrir o segredo medindo quanto tempo a resposta demora.
+
+### 13.6 A nuvem fica fora do caminho do dinheiro
+
+Depois de decidir, a coordenadora publica o resultado num tópico SNS do **LocalStack** (uma AWS de
+mentira rodando num container). O SNS entrega numa fila SQS, que aciona a Lambda
+`gerar-comprovante`. Ela grava o comprovante no S3 e um índice no DynamoDB. Uma segunda Lambda,
+`consultar-comprovante`, atende `GET /comprovantes/{txId}` pelo API Gateway.
+
+O ponto de projeto: a publicação roda numa thread separada, com timeout de 2 s, e falha vira só um
+evento `NUVEM_PUBLICACAO_FALHOU` no log. A transferência **nunca** espera a nuvem. Com o LocalStack
+parado, o dinheiro se move normalmente e só o comprovante não sai, o que é aceitável para um
+comprovante e inaceitável para um saldo.
+
+### 13.7 Pedras no caminho
+
+- **O voto que chegava e "não chegava".** A primeira transferência 2PC levou 14,7 s, e votos que
+  tinham chegado eram contados como timeout. O `HttpClient` do Java tenta HTTP/2 por padrão (pedido de
+  *upgrade* `h2c` numa conexão sem TLS). Forçar `HttpClient.Version.HTTP_1_1` baixou para ~0,2 s:
+  não medi qual etapa do upgrade custava tanto, mas a diferença foi reproduzível.
+  O bom: mesmo com timeouts espúrios, nada ficou inconsistente. A coordenadora abortou e os
+  participantes perguntaram e obedeceram. O protocolo segurou um erro de infraestrutura, que é
+  exatamente o trabalho dele.
+- **O COMMIT que respondia "ok" sem fazer nada.** Num teste manual, uma participação foi abortada
+  por aborto presumido e depois recebeu um COMMIT. O `decidir` respondia `ok` porque "não havia
+  nada `PREPARADO` para aplicar". Um `ok` mentiroso esconde uma violação do protocolo, então agora
+  a resposta é `ok=false` com `2PC_DECISAO_CONFLITANTE`. Lição: idempotente não quer dizer "aceita
+  qualquer coisa"; quer dizer "a **mesma** coisa duas vezes tem o efeito de uma".
+- **O bloqueio que não bloqueava.** Para o print do cenário 5, a primeira tentativa derrubou a
+  líder e mandou `docker compose stop` logo depois. Só que o `restart: on-failure` foi mais rápido:
+  a líder voltou, aplicou o aborto presumido e desbloqueou tudo antes do stop. A solução foi
+  `docker update --restart=no` **antes** de provocar a falha. O teste estava certo; o ambiente é
+  que era mais resiliente do que o cenário queria.
+- **O relógio que voltava no tempo.** Depois de um reinício, o vetor da agência recomeça em zero
+  (`[0,3,0]` logo depois de `[180,181,131]`). O roteiro deixa isso fora do escopo, mas os logs
+  mostram o efeito: a ordem causal fica errada. A correção (persistir o vetor junto com o estado)
+  está descrita no `RESPOSTAS.md` (S4.2, pergunta 3).
+- **PowerShell 5.1 e o stderr do Docker.** Com `$ErrorActionPreference = 'Stop'`, o progresso que
+  o `docker compose` escreve no stderr virava exceção. Os roteiros relaxam a preferência só dentro
+  das funções que chamam o Docker.
+
+### 13.8 Como as peças se ligam
+
+| Peça | Depende de | Usada por |
+|---|---|---|
+| `EstadoAgencia` (disco) | volume `/dados` | tudo que muda saldo ou transação |
+| `Participante` | `EstadoAgencia`, `TransporteDoisPC`, `Falhas` | `DoisPCController` (`/2pc/preparar`, `/2pc/decidir`), `TarefasDoisPC` |
+| `Coordenador` | `EstadoAgencia`, `TransporteDoisPC`, `EventosNuvem` | `TransferenciasController` (só na líder), `/2pc/status`, `TarefasDoisPC` |
+| `TransferenciasController` | `BullyService` (quem é a líder) | frontend, app; não-líder encaminha à líder |
+| `TokenInternoFilter` | `TOKEN_INTERNO` | protege `/2pc/*` e `/bully/eleicao|coordenador` |
+| `SnsEventosNuvem` | SNS do LocalStack | `Coordenador`, depois de gravar a decisão |
+| `transacoes.js` | `/bully/lider`, `/2pc/transacoes` | prints da Parte E e diagnóstico |
+
+Roteiros que geram cada print: `scripts/sprint4/` (cada um começa com `Get-Date`).

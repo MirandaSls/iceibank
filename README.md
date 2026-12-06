@@ -3,13 +3,14 @@
 Projeto da disciplina **Laboratório de Desenvolvimento de Aplicações Móveis e Distribuídas**.
 
 Banco simplificado dividido em **3 agências**: cada agência é o mesmo serviço Java rodando 3 vezes,
-dona de uma fatia das contas (`idConta % 3`). O projeto evolui por sprints e está no **Sprint 3**:
+dona de uma fatia das contas (`idConta % 3`). O projeto evolui por sprints e está no **Sprint 4**:
 
 | Sprint | O que entrou | Conceito distribuído |
 |---|---|---|
 | 1 | API REST (Spring Boot), login JWT, frontend web MVC | relógio lógico de Lamport |
 | 2 | transferência entre agências via RabbitMQ, dead-letter queue | relógio vetorial |
 | 3 | app Flutter offline-first, eleição de líder com heartbeat | consenso (algoritmo de Bully) |
+| 4 | estado em disco (escrita atômica), Docker Compose, rotas internas com token, comprovantes no LocalStack (SNS→SQS→Lambda→S3/DynamoDB) | transação distribuída (Two-Phase Commit) |
 
 > **Vai apresentar?** O roteiro com cada requisito → tela → arquivo/linha do código está em
 > **[`04-documentacao/GUIA-DE-APRESENTACAO.md`](04-documentacao/GUIA-DE-APRESENTACAO.md)**.
@@ -23,21 +24,27 @@ dona de uma fatia das contas (`idConta % 3`). O projeto evolui por sprints e est
 iceibank/
 ├── 01-backend-agencias/     Java 21 + Spring Boot: o serviço de UMA agência (roda 3 vezes)
 │   ├── mvnw.cmd / mvnw      Maven Wrapper: compila sem precisar instalar o Maven
+│   ├── Dockerfile           imagem da agência (build Maven em multi-stage)
+│   ├── transacoes.js        Sprint 4: mostra o estado das transações 2PC de cada agência
 │   └── src/main/java/br/pucminas/icei/iceibank/agencia/
-│       ├── controller/      rotas REST: auth, contas, transferências, bully
+│       ├── controller/      rotas REST: auth, contas, transferências, bully, 2pc, saude
+│       ├── doispc/          Two-Phase Commit: participante, coordenador, falhas injetadas, SNS
 │       ├── service/         relógio vetorial, Bully, processamento de créditos, log de eventos
 │       ├── mensageria/      RabbitMQ: filas, exchange, dead-letter, publicador e consumidor
-│       ├── security/        JWT: geração, filtro e usuários
-│       ├── model/           Conta e EstadoAgencia (estado em memória)
+│       ├── security/        JWT e token interno (x-token-interno): geração, filtros e usuários
+│       ├── model/           Conta (saldo/reservado) e EstadoAgencia (estado gravado em disco)
 │       ├── config/          partição/portas das agências e CORS
 │       ├── dto/             corpos das requisições e respostas
 │       └── ferramentas/     MesclarLogs (linha do tempo) e HistoricoLideranca
 ├── 02-frontend-web/         HTML + CSS + JS puro (Model / View / Controller)
 ├── 03-app-mobile-flutter/   app Flutter: painel de líder + modo offline-first
 ├── 04-documentacao/         guia de apresentação, respostas do roteiro, explicação completa
-├── 05-evidencias/           prints de cada teste (sprint1/, sprint2/, sprint3/) e vídeo
-├── scripts/                 atalhos .bat para rodar tudo no Windows
-└── docker-compose.yml       RabbitMQ local (opcional)
+├── 05-evidencias/           prints de cada teste (sprint1/ a sprint4/) e vídeo
+├── localstack/init.sh       Sprint 4: cria SNS, SQS, Lambdas, S3, DynamoDB e API Gateway no LocalStack
+├── serverless/              Sprint 4: Lambdas gerar-comprovante e consultar-comprovante (Node 20)
+├── scripts/                 atalhos .bat para rodar tudo no Windows; sprint4/ gera cada print
+├── .env.example             modelo dos segredos (copie para .env, que fica fora do Git)
+└── docker-compose.yml       Sprint 4: 3 agências + RabbitMQ (+ LocalStack no perfil "nuvem")
 ```
 
 ---
@@ -80,8 +87,9 @@ cliques** no `.bat` do sprint que quer mostrar:
 | `scripts\sprint-1.bat` | REST + **relógio de Lamport** + JWT + frontend. Transferência entre agências é uma **chamada HTTP** e a falha conhecida (débito sem crédito) aparece | não |
 | `scripts\sprint-2.bat` | Transferência via **RabbitMQ** + **relógio vetorial** + dead-letter queue | sim, para transferir entre agências |
 | `scripts\sprint-3.bat` | Tudo do Sprint 2 + **eleição de líder (Bully)** + heartbeat + sincronização offline do app | sim, para transferir entre agências |
+| `scripts\sprint-4.bat` | **Agências em containers** (`docker compose`) + transferência por **2PC** coordenada pela líder + estado em disco | já vem no compose (precisa do Docker e do `.env`) |
 
-(`scripts\iniciar-tudo.bat` é o mesmo que o Sprint 3.) Pelo PowerShell, na raiz do projeto:
+(`scripts\iniciar-tudo.bat` é o mesmo que o Sprint 4.) Pelo PowerShell, na raiz do projeto:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\iniciar-tudo.ps1 -Sprint 1
@@ -92,9 +100,10 @@ Rode **um sprint de cada vez**: todos usam as mesmas portas. Para trocar de spri
 
 O script:
 
-1. **Sprints 1 e 2:** na primeira vez, extrai o código daquele sprint (o último commit do
-   Sprint 1, `a8570bf`, e do Sprint 2, `9b30e3a`) para a pasta `.sprints\sprint-N`, que fica
-   fora do Git. O Sprint 3 usa as pastas `01-backend-agencias` e `02-frontend-web`;
+1. **Sprints 1 a 3:** na primeira vez, extrai o código daquele sprint (o último commit do
+   Sprint 1, `a8570bf`, do Sprint 2, `9b30e3a`, e do Sprint 3, `74ad55f`) para a pasta
+   `.sprints\sprint-N`, que fica fora do Git. O Sprint 4 usa o código atual e roda
+   `docker compose up --build -d` (a imagem compila o backend; não precisa de Java no PC);
 2. compila o backend do sprint na primeira vez (Maven Wrapper);
 3. **Sprints 2 e 3:** sobe o RabbitMQ via Docker, se você não tiver definido `RABBITMQ_URL` e o
    Docker existir;
@@ -203,6 +212,8 @@ completo em [`03-app-mobile-flutter/README.md`](03-app-mobile-flutter/README.md)
 | Camada | Tecnologia |
 |---|---|
 | Backend | Java 21 + Spring Boot 3.4 (Maven Wrapper) |
+| Containers | Docker Compose: 3 agências (volumes `dados-N`, `restart: on-failure`, healthcheck em `/saude`) + RabbitMQ |
+| Nuvem local | LocalStack (perfil `nuvem`): SNS, SQS, Lambda Node 20, S3, DynamoDB, API Gateway |
 | Mensageria | RabbitMQ (Spring AMQP), exchange topic `iceibank.eventos` |
 | Autenticação | JWT (jjwt 0.12.6) |
 | Frontend | HTML + CSS + JavaScript puro (sem framework) |
@@ -215,9 +226,10 @@ que Chrome e Firefox bloqueiam com `ERR_UNSAFE_PORT`; ver `04-documentacao/RESPO
 
 | Processo | Porta |
 |---|---|
-| Agência 0 (contas 0, 3, 6...) | 4145 |
-| Agência 1 (contas 1, 4, 7...) | 4146 |
-| Agência 2 (contas 2, 5, 8...) | 4147 |
+| Agência 0 (contas 0, 3, 6...) | 4145 (no Docker também 4000) |
+| Agência 1 (contas 1, 4, 7...) | 4146 (no Docker também 4001) |
+| Agência 2 (contas 2, 5, 8...) | 4147 (no Docker também 4002) |
+| LocalStack (Parte F) | 4566 |
 | Frontend web | 5500 |
 | RabbitMQ (AMQP / painel) | 5672 / 15672 |
 
@@ -227,14 +239,17 @@ que Chrome e Firefox bloqueiam com `ERR_UNSAFE_PORT`; ver `04-documentacao/RESPO
 |---|---|---|---|
 | POST | `/auth/login` | pública | `{usuario, senha}` → `{token}` |
 | POST | `/contas` | JWT | cria conta `{id, nomeAluno, saldoInicial}` (só se `id % 3` for desta agência) |
-| GET | `/contas/{id}` | JWT | conta + `vetorAtual` |
+| GET | `/contas/{id}` | JWT | conta (`saldo`, `reservado`, `disponivel`) + `vetorAtual` |
 | POST | `/contas/{id}/depositar` | JWT | `{valor}` |
-| POST | `/contas/{id}/sacar` | JWT | `{valor}` |
+| POST | `/contas/{id}/sacar` | JWT | `{valor}`; **422** se o saldo disponível não cobre |
 | POST | `/contas/{id}/sincronizar` | JWT | `{tipo: DEPOSITO\|SAQUE, valor, vetorConhecido}` → 200 ou **409** (conflito) |
-| POST | `/transferencias` | JWT | `{idOrigem, idDestino, valor}`, cabeçalho opcional `Idempotency-Key` |
-| POST | `/bully/eleicao` | pública | mensagem de eleição entre agências |
-| POST | `/bully/coordenador` | pública | anúncio da nova líder |
+| POST | `/transferencias` | JWT | `{idOrigem, idDestino, valor}`, cabeçalho opcional `Idempotency-Key`. Sprint 4: 2PC na líder → **200** COMMIT, **422** ABORT (com `motivos`), **503** resultado incerto |
+| POST | `/bully/eleicao` | `x-token-interno` | mensagem de eleição entre agências |
+| POST | `/bully/coordenador` | `x-token-interno` | anúncio da nova líder |
 | GET | `/bully/lider` | pública | `{idAgencia, liderAtual}` |
+| POST | `/2pc/preparar`, `/2pc/decidir` | `x-token-interno` | fases 1 e 2 do Two-Phase Commit |
+| GET | `/2pc/status/{txId}`, `/2pc/transacoes` | `x-token-interno` | decisão de uma transação; estado de todas (usado pelo `transacoes.js`) |
+| GET | `/saude` | pública | `{status, agencia, liderAtual, contas, coordenacoesAbertas, participacoesEmDuvida}` (healthcheck) |
 
 ## Variáveis de ambiente
 
@@ -245,13 +260,21 @@ que Chrome e Firefox bloqueiam com `ERR_UNSAFE_PORT`; ver `04-documentacao/RESPO
 | `ICEIBANK_HEARTBEAT_MS` | `3000` | intervalo entre verificações da líder |
 | `ICEIBANK_BULLY_TIMEOUT_MS` | `1000` | timeout de eleição/coordenador/heartbeat |
 | `ICEIBANK_JWT_SECRET` | chave de desenvolvimento | chave que assina os JWT (a mesma nas 3) |
+| `TOKEN_INTERNO` | **obrigatória** | segredo do cabeçalho `x-token-interno` (Bully e 2PC); sem ela a agência não sobe |
+| `DATA_DIR` | `data` | pasta do estado (`estado-agencia-N.json`) e dos logs; no Docker, o volume `/dados` |
+| `ICEIBANK_2PC_TIMEOUT_MS` | `2000` (`5000` no compose) | prazo de cada chamada do 2PC; estourou = voto NÃO |
+| `ICEIBANK_2PC_INTERVALO_MS` | `3000` | período da reentrega de decisões e da resolução de dúvidas |
+| `FALHA_2PC` | vazio | Parte D: ponto de queda injetada (`participante-apos-votar`, `coordenador-antes-de-decidir`, ...) |
+| `SNS_TOPIC_ARN`, `AWS_ENDPOINT_URL` | vazio | Parte F: tópico e endpoint (LocalStack) para publicar o resultado de cada transferência |
+
+Os segredos ficam no `.env` da raiz (fora do Git; modelo em `.env.example`), lido pelo `docker compose`.
 
 ## Documentação
 
 | Documento | Conteúdo |
 |---|---|
 | [`04-documentacao/GUIA-DE-APRESENTACAO.md`](04-documentacao/GUIA-DE-APRESENTACAO.md) | roteiro da apresentação: requisito → tela → código |
-| [`04-documentacao/RESPOSTAS.md`](04-documentacao/RESPOSTAS.md) | respostas das questões dos roteiros dos Sprints 1, 2 e 3 |
+| [`04-documentacao/RESPOSTAS.md`](04-documentacao/RESPOSTAS.md) | respostas das questões dos roteiros dos Sprints 1 a 4 (inclui os 5 cenários de falha do 2PC) |
 | [`04-documentacao/ENTENDENDO-O-PROJETO.md`](04-documentacao/ENTENDENDO-O-PROJETO.md) | explicação completa: decisões, problemas e soluções |
 | [`04-documentacao/RECAPITULACAO-SPRINT2.md`](04-documentacao/RECAPITULACAO-SPRINT2.md) | recapitulação de mensageria e relógio vetorial |
 | `05-evidencias/sprint*/COMO-GERAR.md` | passo a passo para reproduzir cada print |
