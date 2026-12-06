@@ -1876,8 +1876,111 @@ e aí ele deixa de ajudar.
 
 ## S4.7 Parte F — LocalStack (seção 10.7)
 
-_Seção completada junto com os prints `localstack-saude.png`, `comprovante-s3-dynamo.png`,
-`api-comprovante.png` e `nuvem-fora-do-ar.png`._
+Prints: `localstack-saude.png`, `comprovante-s3-dynamo.png`, `api-comprovante.png`,
+`nuvem-fora-do-ar.png` (roteiros `11` a `14` em `scripts/sprint4/`).
+
+Fluxo: a coordenadora grava a decisão → `SnsEventosNuvem` publica `{txId, resultado, idOrigem,
+idDestino, valor, coordenador, decididaEm}` no tópico `iceibank-transferencias-concluidas` → a
+assinatura SQS (`RawMessageDelivery=true`) põe na fila `comprovantes` → o *event source mapping*
+(lote de 5, `ReportBatchItemFailures`) aciona `gerar-comprovante` → JSON em
+`s3://iceibank-comprovantes/comprovantes/<txId>.json` e item na tabela `comprovantes` (chave
+`txId`). A segunda Lambda, `consultar-comprovante`, responde `GET /comprovantes/{txId}` no API
+Gateway `iceibank` (estágio `dev`): 200 com o comprovante, 404 se não existe e 400 se o txId não é
+UUID. Transferências abortadas também ganham comprovante (`resultado: ABORT`, "Transferencia nao
+realizada.").
+
+Tudo isso é criado por `localstack/init.sh` (`docker compose exec localstack sh /scripts/init.sh`).
+O LocalStack roda sem persistência: depois de reiniciado, o script precisa rodar de novo.
+
+Com o LocalStack parado (`nuvem-fora-do-ar.png`) a transferência respondeu `200 COMMIT` em 112 ms,
+os saldos mudaram e a soma continuou 3000. O log mostra `2PC_CONCLUIDA` **antes** de
+`NUVEM_PUBLICACAO_FALHOU erro=SdkClientException` (meio segundo depois, na thread da nuvem).
+
+### 1. Onde a `gerar-comprovante` é idempotente
+
+Em `serverless/gerar-comprovante/index.mjs`:
+
+- **S3 (linha 34):** a chave do objeto é `comprovantes/${ev.txId}.json`. A mesma mensagem reescreve
+  o mesmo objeto, sem criar um segundo comprovante.
+- **DynamoDB (linha 51):** `ConditionExpression: 'attribute_not_exists(txId)'`. A segunda gravação
+  do mesmo txId falha com `ConditionalCheckFailedException`, que é tratada como "já registrado"
+  (linhas 54–56) e não como erro.
+
+Cenário concreto: a Lambda grava no S3 e no DynamoDB, mas o processo é encerrado (timeout do lote ou
+falha do container da função) antes de o LocalStack/AWS apagar a mensagem da fila. Passado o
+*visibility timeout*, o SQS entrega a mesma mensagem de novo, porque a garantia é "pelo menos uma
+vez". Outro caso, do nosso lado: a coordenadora publicou, o SNS aceitou, mas a resposta HTTP do
+`publish` estourou os 2 s. Se houvesse retry na agência, o mesmo evento iria duas vezes ao tópico.
+
+Limite que ficou: numa reentrega o S3 é reescrito com um `emitidoEm` novo, e o DynamoDB mantém o
+primeiro. Para os dois baterem, o `emitidoEm` deveria vir do evento (`decididaEm`) ou o PUT no S3
+deveria ser condicional (`IfNoneMatch: '*'`).
+
+### 2. `batchItemFailures` em vez de lançar exceção
+
+A Lambda recebe um **lote** (até 5 mensagens). Se ela lança exceção, o lote inteiro é considerado
+falho: **todas** as mensagens voltam para a fila, inclusive as que já foram processadas com
+sucesso. Elas são reprocessadas (aqui inofensivo, graças à idempotência, mas custa invocações) e,
+pior, uma única mensagem "venenosa" (JSON inválido, por exemplo) faz o lote inteiro falhar para
+sempre, travando as boas que vieram junto. Com `batchItemFailures` a função devolve só os
+`messageId` que falharam (linha 60), e o SQS apaga as outras. Junto com uma DLQ (`maxReceiveCount`),
+a venenosa sai do caminho depois de N tentativas.
+
+### 3. Queda entre gravar a decisão e publicar: padrão outbox
+
+Não é aceitável se o comprovante for parte do contrato com o cliente (é a resposta do cenário 4
+para "o que aconteceu com a minha transferência?"). Hoje, se a coordenadora cair entre
+`estado.salvar()` e `nuvem.publicarDecisao(coord)`, a transação termina certinha, mas o evento
+nunca sai: a publicação está só na memória da thread.
+
+O **outbox** resolve gravando o evento **na mesma escrita atômica** que a decisão. Aplicado aqui:
+
+1. `Coordenacao` ganha um campo `eventoPublicado = false`. Ao decidir, ele é gravado junto com
+   `decisao` no `estado-agencia-N.json` (a mesma escrita temporário + rename: ou os dois estão no
+   disco, ou nenhum);
+2. uma tarefa periódica, como a `reentregarPendentes` que já existe, procura coordenações decididas
+   com `eventoPublicado == false`, publica no SNS e só então marca `true` e grava;
+3. no `recuperar()` de subida nada muda: a tarefa periódica acha o que faltou publicar.
+
+A entrega vira "pelo menos uma vez": se cair entre o `publish` e a marcação, publica de novo ao
+voltar. É exatamente o caso que a idempotência da pergunta 1 absorve.
+
+### 4. Containers para a coordenação, serverless para o comprovante
+
+| | Coordenação (containers) | Comprovante (Lambda) |
+|---|---|---|
+| Escala | fixa: 3 agências, cada uma dona das suas contas | automática, por mensagem na fila |
+| Custo | paga a máquina 24 h, com ou sem transferência | paga por invocação; parado = zero |
+| Estado | precisa de disco durável (volume) e de memória entre chamadas | sem estado: tudo que importa está no S3/DynamoDB |
+| Cold start | sobe uma vez (~10 s da JVM) e fica quente | cada instância nova paga a inicialização; aceitável porque ninguém espera o comprovante na hora |
+
+O 2PC seria má ideia numa função serverless porque ele **é** estado de longa duração:
+
+- o participante precisa lembrar do voto (`PREPARADO`) entre a fase 1 e a fase 2, e a função não
+  tem disco próprio nem garantia de que a mesma instância atende a chamada seguinte;
+- a coordenadora precisa reentregar a decisão e responder `/2pc/status` **depois** de cair, e uma
+  função não "volta" sozinha para terminar o trabalho;
+- o tempo máximo de execução (15 min na AWS) e o encerramento a qualquer momento tornam a fase de
+  espera dos votos, e principalmente o bloqueio, impossíveis de garantir.
+
+Seria possível guardar tudo num DynamoDB e usar Step Functions, mas aí o banco/orquestrador vira o
+coordenador, e o 2PC deixa de ser o que está sendo construído.
+
+### 5. Onde a AWS real se comporta diferente do LocalStack
+
+- **IAM:** o LocalStack aceita qualquer credencial (`test/test`) e, por padrão, não aplica as
+  políticas. Na AWS a role `lambda-role` do `init.sh` não teria permissão nenhuma: seriam
+  necessárias políticas para `s3:PutObject`, `dynamodb:PutItem`/`GetItem`, `sqs:ReceiveMessage`/
+  `DeleteMessage` e logs, e a assinatura SNS→SQS exigiria uma *queue policy* permitindo o tópico.
+- **Custos e limites:** a AWS cobra por requisição, invocação, GB-s e armazenamento, e impõe
+  limites (concorrência de Lambda por conta, throughput do DynamoDB). No LocalStack nada disso existe.
+- **Latência e cold start:** no LocalStack a Lambda roda num container local, e o cold start é o do
+  Docker na máquina. Na AWS a rede entre serviços, a região e o tamanho do pacote mudam os números.
+- **URLs e endpoints:** a URL `/restapis/iceibank/dev/_user_request_/...` é do LocalStack; na AWS
+  seria `https://<id>.execute-api.us-east-1.amazonaws.com/dev/comprovantes/<txId>`, e o id do API é
+  aleatório (o `_custom_id_` é extensão do LocalStack).
+- **Persistência:** aqui o LocalStack zera tudo ao reiniciar; na AWS bucket, tabela e fila persistem
+  e precisam ser criados uma vez (Terraform/CloudFormation) e não a cada subida.
 
 ## S4.8 Como reproduzir
 
