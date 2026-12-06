@@ -29,7 +29,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * forjar uma mensagem de coordenador e se anunciar lider (discutido na pergunta 5.5).
  *
  * <p>No Sprint 4 as rotas internas ({@code /2pc/**}, eleicao e coordenador do Bully) passam a ser
- * protegidas por outro filtro, o {@link TokenInternoFilter} (segredo compartilhado entre agencias) .
+ * protegidas por outro filtro, o {@link TokenInternoFilter} (segredo compartilhado entre agencias),
+ * e {@code GET /saude} fica publico para o healthcheck do Docker.
  */
 @Component
 public class JwtFilter extends OncePerRequestFilter {
@@ -86,7 +87,7 @@ public class JwtFilter extends OncePerRequestFilter {
 
     /**
      * Diz se a rota dispensa JWT: preflight CORS (OPTIONS), /auth/*, /bully/*, /2pc/* (protegidas
-     * pelo token interno) e /error.
+     * pelo token interno), /saude e /error.
      */
     private boolean rotaPublica(HttpServletRequest requisicao) {
         String caminho = requisicao.getRequestURI();
@@ -94,6 +95,7 @@ public class JwtFilter extends OncePerRequestFilter {
                 || caminho.startsWith("/auth/")
                 || caminho.startsWith("/bully/")
                 || caminho.startsWith("/2pc/")
+                || caminho.equals("/saude")
                 || caminho.equals("/error");
     }
 

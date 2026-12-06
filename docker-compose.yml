@@ -41,6 +41,12 @@ services:
       FALHA_2PC: "${FALHA_2PC_0:-}"
     ports: ["4145:4145", "4000:4145"]
     volumes: ["dados-0:/dados"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:4145/saude"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+      start_period: 20s
 
   agencia-1:
     <<: *agencia
@@ -50,6 +56,12 @@ services:
       FALHA_2PC: "${FALHA_2PC_1:-}"
     ports: ["4146:4146", "4001:4146"]
     volumes: ["dados-1:/dados"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:4146/saude"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+      start_period: 20s
 
   agencia-2:
     <<: *agencia
@@ -59,6 +71,12 @@ services:
       FALHA_2PC: "${FALHA_2PC_2:-}"
     ports: ["4147:4147", "4002:4147"]
     volumes: ["dados-2:/dados"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:4147/saude"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+      start_period: 20s
 
   # Sprint 2: o consumidor de creditos e a dead-letter queue continuam funcionando.
   rabbitmq:
