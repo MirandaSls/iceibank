@@ -30,7 +30,14 @@ function Chamar([string]$metodo, [string]$url, $cabecalhos = @{}, [string]$corpo
         "HTTP $($r.StatusCode) $($r.Content)"
     } catch {
         $resp = $_.Exception.Response
-        if ($resp) { "HTTP $([int]$resp.StatusCode) $($_.ErrorDetails.Message)" } else { "SEM RESPOSTA: $($_.Exception.Message)" }
+        if (-not $resp) { return "SEM RESPOSTA: $($_.Exception.Message)" }
+        $corpo = $_.ErrorDetails.Message
+        if (-not $corpo) {
+            # PowerShell 5.1 nem sempre preenche ErrorDetails: le o corpo direto da resposta.
+            $leitor = New-Object System.IO.StreamReader($resp.GetResponseStream())
+            $corpo = $leitor.ReadToEnd()
+        }
+        "HTTP $([int]$resp.StatusCode) $corpo"
     }
 }
 

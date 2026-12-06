@@ -30,7 +30,10 @@ class HttpTransporteBully implements TransporteBully {
     HttpTransporteBully(Duration timeout, String tokenInterno) {
         this.timeout = timeout;
         this.tokenInterno = tokenInterno;
-        this.cliente = HttpClient.newBuilder().connectTimeout(timeout).build();
+        this.cliente = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1) // sem tentativa de upgrade h2c (ver HttpTransporteDoisPC)
+                .connectTimeout(timeout)
+                .build();
     }
 
     /**

@@ -27,6 +27,10 @@ x-agencia: &agencia
     AWS_ACCESS_KEY_ID: test
     AWS_SECRET_ACCESS_KEY: test
     SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
+    # Prazo de cada chamada do 2PC (estourou = voto NAO). O padrao do codigo e 2000 ms; aqui 5000
+    # porque, na VM do Docker desta maquina, respostas esporadicas passaram de 2 s e viraram
+    # ABORT por timeout espurio (ver RESPOSTAS.md, Parte C).
+    ICEIBANK_2PC_TIMEOUT_MS: ${ICEIBANK_2PC_TIMEOUT_MS:-5000}
 
 services:
   agencia-0:

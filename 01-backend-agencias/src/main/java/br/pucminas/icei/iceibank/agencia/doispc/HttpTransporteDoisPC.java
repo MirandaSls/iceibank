@@ -36,7 +36,12 @@ public class HttpTransporteDoisPC implements TransporteDoisPC {
         this.mapper = mapper;
         this.token = token;
         this.timeout = Duration.ofMillis(timeoutMs);
-        this.cliente = HttpClient.newBuilder().connectTimeout(timeout).build();
+        // HTTP/1.1 explicito: o padrao do HttpClient tenta upgrade para h2c, que o Tomcat nao faz,
+        // e a negociacao atrasava respostas alem do timeout do 2PC (voto virava NAO por engano).
+        this.cliente = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(timeout)
+                .build();
     }
 
     @Override
