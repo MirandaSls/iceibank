@@ -145,11 +145,11 @@ e extraia o conteúdo da pasta de dentro do ZIP em `.sprints\sprint-1` (ou `-2`)
 | 2 | Linha do tempo com eventos concorrentes | `scripts\linha-do-tempo.bat 2` |
 | 3 | Líder e failover | feche a janela da Agência 2; em ~4 s a Agência 1 vira líder |
 | 3 | Histórico de lideranças | `scripts\historico-lideranca.bat` |
-| 4 | 2PC: COMMIT e ABORT sem efeito residual | `scripts\sprint4-2pc-commit.ps1` e `05-2pc-abort.ps1` |
+| 4 | 2PC: COMMIT e ABORT sem efeito residual | `scripts\sprint4\04-2pc-commit.ps1` e `05-2pc-abort.ps1` |
 | 4 | Persistência | `docker compose restart agencia-0`: o saldo continua (volume `dados-0`) |
-| 4 | Cenários de falha e bloqueio | `scripts\sprint4` a `08` (injetam `FALHA_2PC` e mostram a linha do tempo da transação) |
+| 4 | Cenários de falha e bloqueio | `scripts\sprint4\06` a `08` (injetam `FALHA_2PC` e mostram a linha do tempo da transação) |
 | 4 | Estado das transações | `cd 01-backend-agencias; $env:TOKEN_INTERNO="<do .env>"; node transacoes.js` |
-| 4 | Comprovantes na nuvem | ver "LocalStack" abaixo; roteiros `scripts\sprint4	` a `14` |
+| 4 | Comprovantes na nuvem | ver "LocalStack" abaixo; roteiros `scripts\sprint4\11` a `14` |
 
 Cada roteiro de `scripts\sprint4\` gera um print de `05-evidencias/sprint4/`; o passo a passo está em
 [`05-evidencias/sprint4/COMO-GERAR.md`](05-evidencias/sprint4/COMO-GERAR.md).
