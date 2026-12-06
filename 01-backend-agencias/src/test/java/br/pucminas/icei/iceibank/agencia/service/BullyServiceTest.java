@@ -84,6 +84,17 @@ class BullyServiceTest {
     }
 
     @Test
+    @DisplayName("anuncio de lider com id MENOR que o meu nao vale: rejeito e disputo a eleicao")
+    void liderMenorRejeitado() throws InterruptedException {
+        transporte.vivas(0, 1);
+        criar(2).receberCoordenador(1, new int[] {0, 3, 0});
+
+        assertThat(registro.lerEventos().get(0).tipo()).isEqualTo("LIDER_MENOR_REJEITADO");
+        esperarLider(2);
+        assertThat(transporte.coordenadoresEnviados()).contains(0, 1);
+    }
+
+    @Test
     @DisplayName("ao receber eleicao de id menor, registra e conduz a propria eleicao em segundo plano")
     void receberEleicaoDisparaPropriaEleicao() throws InterruptedException {
         transporte.vivas(0);
