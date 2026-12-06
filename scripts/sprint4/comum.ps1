@@ -167,3 +167,28 @@ function Eventos-Tx([string]$txId) {
                 ($_.timestampVetorial -join ','), $_.tipo, $d
         }
 }
+
+# ---- Parte F: LocalStack ---------------------------------------------------------------------
+$API_COMPROVANTES = 'http://localhost:4566/restapis/iceibank/dev/_user_request_/comprovantes'
+
+# awslocal dentro do container (o aviso de deprecacao vai para o stderr e e descartado).
+function AwsLocal([string[]]$argumentos) {
+    $ErrorActionPreference = 'Continue'
+    docker compose exec -T localstack awslocal @argumentos 2>$null
+}
+
+# GET simples mostrando status e corpo (curl.exe: o Invoke-WebRequest do PS 5.1 esconde o corpo do 404).
+function Http([string]$url) {
+    $saida = curl.exe -s -w "`n%{http_code}" $url
+    $linhas = $saida -split "`n"
+    "HTTP $($linhas[-1]) $(($linhas[0..($linhas.Count - 2)]) -join '')"
+}
+
+function Esperar-Comprovante([string]$txId, [int]$segundos = 60) {
+    $limite = (Get-Date).AddSeconds($segundos)
+    while ((Get-Date) -lt $limite) {
+        if ((Http "$API_COMPROVANTES/$txId") -like 'HTTP 200*') { return }
+        Start-Sleep 2
+    }
+    Write-Host "AVISO: comprovante de $txId nao apareceu em $segundos s" -ForegroundColor Yellow
+}
