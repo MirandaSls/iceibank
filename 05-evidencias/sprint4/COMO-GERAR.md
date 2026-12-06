@@ -49,9 +49,12 @@ docker compose --profile nuvem up --build -d
 docker compose exec localstack sh /scripts/init.sh
 ```
 
-| Print | Comando |
-|---|---|
-| `localstack-saude.png` | `Invoke-RestMethod http://localhost:4566/_localstack/health` |
-| `comprovante-s3-dynamo.png` | uma transferência e depois `awslocal s3 ls` / `awslocal dynamodb scan` (dentro do container) |
-| `api-comprovante.png` | `GET http://localhost:4566/restapis/iceibank/dev/_user_request_/comprovantes/<txId>` (200) e um txId inexistente (404) |
-| `nuvem-fora-do-ar.png` | `docker compose stop localstack`, transferência com 200 e `NUVEM_PUBLICACAO_FALHOU` no log |
+O LocalStack roda sem persistência: depois de reiniciá-lo (o roteiro 14 o para), rode o
+`init.sh` de novo.
+
+| Print | Roteiro | O que aparece |
+|---|---|---|
+| `localstack-saude.png` | `11-localstack-saude.ps1` | `/_localstack/health` e os recursos criados pelo `init.sh` |
+| `comprovante-s3-dynamo.png` | `12-comprovante-s3-dynamo.ps1` | transferência, `NUVEM_EVENTO_PUBLICADO`, objeto no S3 e item no DynamoDB |
+| `api-comprovante.png` | `13-api-comprovante.ps1` | `GET /comprovantes/{txId}`: 200, 404 (inexistente), 400 (inválido) e comprovante de um ABORT |
+| `nuvem-fora-do-ar.png` | `14-nuvem-fora-do-ar.ps1` | `docker compose stop localstack`, transferência 200 COMMIT, `NUVEM_PUBLICACAO_FALHOU`, soma 3000 |
