@@ -91,6 +91,24 @@ void main() {
       expect(resposta['mensagem'], 'ok');
     });
 
+    test('transferencia abortada pelo 2PC (422) vira ApiException com o motivo', () async {
+      final api = ApiClient(
+        cliente: MockClient((_) async => respostaJson({
+              'txId': 'a9ce0499-9938-4530-9764-facf3c5de3a1',
+              'resultado': 'ABORT',
+              'motivos': ['Saldo insuficiente.'],
+              'erro': 'Transferencia abortada: Saldo insuficiente.',
+            }, 422)),
+      )..restaurarSessao('tok', 'ana');
+
+      await expectLater(
+        api.transferir(idOrigem: 0, idDestino: 1, valor: 999),
+        throwsA(isA<ApiException>()
+            .having((e) => e.status, 'status', 422)
+            .having((e) => e.mensagem, 'mensagem', 'Transferencia abortada: Saldo insuficiente.')),
+      );
+    });
+
     test('400 vira ApiException com a mensagem do campo erro', () async {
       final api = ApiClient(
         cliente: MockClient((_) async => respostaJson({'erro': 'Saldo insuficiente.'}, 400)),

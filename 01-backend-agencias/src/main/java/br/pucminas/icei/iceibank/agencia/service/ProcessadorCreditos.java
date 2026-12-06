@@ -59,8 +59,11 @@ public class ProcessadorCreditos {
             throw new CreditoRecusadoException("Conta " + mensagem.idConta() + " nao encontrada nesta agencia.");
         }
 
-        conta.creditar(mensagem.valor());
-        estado.mensagensProcessadas().add(mensagem.idMensagem());
+        synchronized (estado) {
+            conta.creditar(mensagem.valor());
+            estado.mensagensProcessadas().add(mensagem.idMensagem());
+            estado.salvar();
+        }
         estado.registro().registrar("TRANSFERENCIA_CREDITO_REMOTO", vetor, detalhes(
                 "idMensagem", mensagem.idMensagem(), "idConta", mensagem.idConta(),
                 "valor", mensagem.valor(), "origemAgencia", mensagem.origemAgencia(),

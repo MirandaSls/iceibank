@@ -2,17 +2,19 @@ package br.pucminas.icei.iceibank.agencia.controller;
 
 import static br.pucminas.icei.iceibank.agencia.controller.ContasController.detalhes;
 
-import br.pucminas.icei.iceibank.agencia.config.ConfigAgencias;
-import br.pucminas.icei.iceibank.agencia.dto.CreditoMensagem;
+import br.pucminas.icei.iceibank.agencia.doispc.AgenciaInacessivelException;
+import br.pucminas.icei.iceibank.agencia.doispc.Coordenacao;
+import br.pucminas.icei.iceibank.agencia.doispc.Coordenador;
+import br.pucminas.icei.iceibank.agencia.doispc.ResultadoCoordenacao;
+import br.pucminas.icei.iceibank.agencia.doispc.TransporteDoisPC;
+import br.pucminas.icei.iceibank.agencia.doispc.TransporteDoisPC.RespostaEncaminhada;
 import br.pucminas.icei.iceibank.agencia.dto.Erro;
 import br.pucminas.icei.iceibank.agencia.dto.TransferenciaRequest;
-import br.pucminas.icei.iceibank.agencia.model.Conta;
 import br.pucminas.icei.iceibank.agencia.model.EstadoAgencia;
 import br.pucminas.icei.iceibank.agencia.model.EstadoAgencia.ResultadoTransferencia;
-import br.pucminas.icei.iceibank.agencia.mensageria.PublicadorCreditos;
-import br.pucminas.icei.iceibank.agencia.mensageria.PublicadorCreditos.PublicacaoFalhouException;
+import br.pucminas.icei.iceibank.agencia.service.BullyService;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,28 +22,35 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Controller das transferencias: dentro da mesma agencia e entre agencias diferentes. */
+/**
+ * Transferencias (Sprint 4): toda transferencia, entre agencias ou na mesma agencia, passa pelo
+ * Two-Phase Commit. Qualquer agencia recebe o pedido; quem coordena e SEMPRE a lider do Bully.
+ *
+ * <p>Respostas: 200 COMMIT; 422 ABORT (com os motivos); 503 sem lider ou lider inacessivel.
+ */
 @RestController
 public class TransferenciasController {
 
     private final EstadoAgencia estado;
-    private final PublicadorCreditos publicador;
+    private final BullyService bully;
+    private final Coordenador coordenador;
+    private final TransporteDoisPC transporte;
 
-    /**
-     * Recebe o estado da agencia e o publicador de mensagens do RabbitMQ (usado nas transferencias
-     * entre agencias).
-     */
-    public TransferenciasController(EstadoAgencia estado, PublicadorCreditos publicador) {
+    /** Recebe o estado, o Bully (quem e a lider), o coordenador local e o transporte para a lider. */
+    public TransferenciasController(EstadoAgencia estado, BullyService bully, Coordenador coordenador,
+            TransporteDoisPC transporte) {
         this.estado = estado;
-        this.publicador = publicador;
+        this.bully = bully;
+        this.coordenador = coordenador;
+        this.transporte = transporte;
     }
 
     /**
-     * Transferencia entre contas.
+     * POST /transferencias (rota publica, com JWT).
      *
      * <p>Aceita o cabecalho opcional {@code Idempotency-Key} (funcionalidade adicional do
      * Sprint 1): com ele, reenviar a mesma requisicao devolve o resultado da primeira tentativa
-     * em vez de debitar de novo.
+     * em vez de transferir de novo.
      */
     @PostMapping("/transferencias")
     public ResponseEntity<?> transferir(
@@ -72,11 +81,94 @@ public class TransferenciasController {
             }
 
             ResponseEntity<?> resposta = executarTransferencia(requisicao);
-            estado.chavesDeIdempotencia().put(chave,
-                    new ResultadoTransferencia(impressaoDigital, resposta.getStatusCode().value(),
-                            resposta.getBody()));
+            // 503 = nada decidido: o cliente pode tentar de novo com a mesma chave.
+            if (resposta.getStatusCode().value() != HttpStatus.SERVICE_UNAVAILABLE.value()) {
+                estado.chavesDeIdempotencia().put(chave,
+                        new ResultadoTransferencia(impressaoDigital, resposta.getStatusCode().value(),
+                                resposta.getBody()));
+            }
             return resposta;
         }
+    }
+
+    /**
+     * POST /2pc/coordenar (rota interna, com token): uma agencia que nao e a lider repassa a
+     * transferencia para ca. 409 se esta agencia nao for (mais) a lider.
+     */
+    @PostMapping("/2pc/coordenar")
+    public ResponseEntity<?> coordenarARequisicao(@RequestBody TransferenciaRequest requisicao) {
+        ResponseEntity<?> invalida = validar(requisicao);
+        if (invalida != null) {
+            return invalida;
+        }
+        Integer lider = bully.obterLiderAtual();
+        if (lider == null || lider != estado.idAgencia()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(new Erro("Esta agencia nao e a lider."));
+        }
+        return coordenarAqui(requisicao);
+    }
+
+    /** Valida, descobre a lider e coordena aqui (se for a lider) ou encaminha para ela. */
+    private ResponseEntity<?> executarTransferencia(TransferenciaRequest requisicao) {
+        ResponseEntity<?> invalida = validar(requisicao);
+        if (invalida != null) {
+            return invalida;
+        }
+        Integer lider = bully.obterLiderAtual();
+        if (lider == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new Erro("Sem lider eleita no momento. Tente novamente em alguns segundos."));
+        }
+        if (lider == estado.idAgencia()) {
+            return coordenarAqui(requisicao);
+        }
+
+        Map<String, Object> corpo = detalhes(
+                "idOrigem", requisicao.idOrigem(), "idDestino", requisicao.idDestino(), "valor", requisicao.valor());
+        try {
+            RespostaEncaminhada resposta = transporte.encaminharCoordenacao(lider, corpo);
+            return ResponseEntity.status(resposta.status()).body(resposta.corpo());
+        } catch (AgenciaInacessivelException erro) {
+            estado.registro().registrar("2PC_COORDENADOR_INACESSIVEL", estado.relogio().eventoLocal(),
+                    detalhes("lider", lider, "erro", erro.getMessage()));
+            // Nao da para dizer "nada foi aplicado": a lider pode ter caido DEPOIS de gravar COMMIT
+            // (cenario 4 da Parte D). O resultado real aparece no saldo / comprovante.
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new Erro(
+                    "Coordenador (Agencia " + lider + ") indisponivel. O resultado e incerto: consulte o "
+                            + "saldo antes de tentar de novo."));
+        }
+    }
+
+    private ResponseEntity<?> coordenarAqui(TransferenciaRequest requisicao) {
+        ResultadoCoordenacao r = coordenador.coordenar(
+                requisicao.idOrigem(), requisicao.idDestino(), requisicao.valor());
+        Map<String, Object> corpo = new LinkedHashMap<>();
+        corpo.put("txId", r.txId());
+        corpo.put("resultado", r.resultado());
+        corpo.put("motivos", r.motivos());
+        corpo.put("pendentesDeConfirmacao", r.pendentesDeConfirmacao());
+        corpo.put("coordenador", estado.idAgencia());
+        if (Coordenacao.COMMIT.equals(r.resultado())) {
+            corpo.put("mensagem", "Transferencia concluida (2PC, coordenada pela Agencia " + estado.idAgencia() + ").");
+            return ResponseEntity.ok(corpo);
+        }
+        corpo.put("erro", "Transferencia abortada: " + String.join(" ", r.motivos()));
+        return ResponseEntity.unprocessableEntity().body(corpo);
+    }
+
+    private static ResponseEntity<?> validar(TransferenciaRequest requisicao) {
+        if (requisicao == null || requisicao.idOrigem() == null || requisicao.idDestino() == null
+                || requisicao.valor() == null || requisicao.valor().signum() <= 0) {
+            return ResponseEntity.badRequest()
+                    .body(new Erro("Informe idOrigem, idDestino e um valor maior que zero."));
+        }
+        if (requisicao.idOrigem().equals(requisicao.idDestino())) {
+            return ResponseEntity.badRequest().body(new Erro("Origem e destino nao podem ser a mesma conta."));
+        }
+        if (requisicao.idOrigem() < 0 || requisicao.idDestino() < 0) {
+            return ResponseEntity.badRequest().body(new Erro("Ids de conta nao podem ser negativos."));
+        }
+        return null;
     }
 
     /**
@@ -86,91 +178,5 @@ public class TransferenciasController {
     private static String impressaoDigital(TransferenciaRequest requisicao) {
         return requisicao.idOrigem() + "|" + requisicao.idDestino() + "|"
                 + (requisicao.valor() == null ? "null" : requisicao.valor().stripTrailingZeros().toPlainString());
-    }
-
-    /**
-     * Executa a transferencia de fato: valida os dados, confere o saldo, debita a origem e, se o
-     * destino for desta agencia, credita direto; se for de outra agencia, publica a mensagem de
-     * credito no RabbitMQ. Se o broker estiver fora, desfaz o debito e responde 502.
-     */
-    private ResponseEntity<?> executarTransferencia(TransferenciaRequest requisicao) {
-        if (requisicao.idOrigem() == null || requisicao.idDestino() == null
-                || requisicao.valor() == null || requisicao.valor().signum() <= 0) {
-            return ResponseEntity.badRequest()
-                    .body(new Erro("Informe idOrigem, idDestino e um valor maior que zero."));
-        }
-        if (requisicao.idOrigem().equals(requisicao.idDestino())) {
-            return ResponseEntity.badRequest().body(new Erro("Origem e destino nao podem ser a mesma conta."));
-        }
-
-        int idOrigem = requisicao.idOrigem();
-        int idDestino = requisicao.idDestino();
-
-        Conta contaOrigem = estado.contas().get(idOrigem);
-        if (contaOrigem == null) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(new Erro("Conta de origem nao encontrada nesta agencia."));
-        }
-        if (!contaOrigem.temSaldoPara(requisicao.valor())) {
-            return ResponseEntity.badRequest().body(new Erro("Saldo insuficiente."));
-        }
-
-        int agenciaDestino = ConfigAgencias.agenciaResponsavel(idDestino);
-
-        // O debito e sempre local, pois esta agencia e a dona da conta de origem.
-        int[] tsDebito = estado.relogio().eventoLocal();
-        contaOrigem.debitar(requisicao.valor());
-        estado.registro().registrar("TRANSFERENCIA_DEBITO", tsDebito, detalhes(
-                "idOrigem", idOrigem, "idDestino", idDestino, "valor", requisicao.valor()));
-
-        if (agenciaDestino == estado.idAgencia()) {
-            // Caso simples: mesma agencia, credita direto. Nao ha mensagem entre processos, logo
-            // nao se aplicam as regras de envio/recebimento do relogio vetorial.
-            Conta contaDestino = estado.contas().get(idDestino);
-            if (contaDestino == null) {
-                contaOrigem.creditar(requisicao.valor());
-                return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(new Erro("Conta de destino nao encontrada."));
-            }
-            int[] tsCredito = estado.relogio().eventoLocal();
-            contaDestino.creditar(requisicao.valor());
-            estado.registro().registrar("TRANSFERENCIA_CREDITO", tsCredito, detalhes(
-                    "idOrigem", idOrigem, "idDestino", idDestino, "valor", requisicao.valor()));
-
-            return ResponseEntity.ok(Map.of(
-                    "mensagem", "Transferencia concluida (mesma agencia).",
-                    "saldoOrigem", contaOrigem.getSaldo()));
-        }
-
-        // Caso entre agencias: em vez de chamar a outra agencia por HTTP (Sprint 1), publica um
-        // evento no RabbitMQ. Enviar uma mensagem e a regra 2 do relogio vetorial.
-        int[] vetorEnvio = estado.relogio().aoEnviar();
-        String idMensagem = UUID.randomUUID().toString();
-
-        try {
-            publicador.publicar(agenciaDestino, new CreditoMensagem(
-                    idMensagem, idDestino, requisicao.valor(), vetorEnvio, estado.idAgencia(), idOrigem));
-        } catch (PublicacaoFalhouException erro) {
-            // O broker esta inacessivel: sabemos com certeza que a mensagem NAO foi publicada,
-            // entao desfazer o debito local e seguro (diferente do Sprint 1, onde a falha da
-            // chamada REST deixava o destino em estado incerto).
-            contaOrigem.creditar(requisicao.valor());
-            estado.registro().registrar("TRANSFERENCIA_FALHOU", estado.relogio().eventoLocal(), detalhes(
-                    "idOrigem", idOrigem, "idDestino", idDestino, "valor", requisicao.valor(),
-                    "erro", erro.getMessage()));
-            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(new Erro(
-                    "Broker de mensagens indisponivel. Transferencia nao realizada; debito revertido."));
-        }
-
-        estado.registro().registrar("TRANSFERENCIA_ENVIADA", vetorEnvio, detalhes(
-                "idMensagem", idMensagem, "idOrigem", idOrigem, "idDestino", idDestino,
-                "valor", requisicao.valor(), "agenciaDestino", agenciaDestino));
-
-        // 200 significa apenas "a mensagem foi publicada": o credito acontece depois, de forma
-        // assincrona, quando a agencia de destino consumir a fila.
-        return ResponseEntity.ok(Map.of(
-                "mensagem", "Transferencia publicada para a agencia de destino (entrega assincrona).",
-                "idMensagem", idMensagem,
-                "saldoOrigem", contaOrigem.getSaldo()));
     }
 }

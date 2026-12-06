@@ -55,17 +55,22 @@ public class ContasController {
             return ResponseEntity.badRequest()
                     .body(new Erro("Conta " + id + " nao pertence a esta agencia."));
         }
-        if (estado.contas().containsKey(id)) {
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(new Erro("Conta ja existe."));
-        }
         BigDecimal saldoInicial = requisicao.saldoInicial() == null ? BigDecimal.ZERO : requisicao.saldoInicial();
         if (saldoInicial.signum() < 0) {
             return ResponseEntity.badRequest().body(new Erro("Saldo inicial nao pode ser negativo."));
         }
 
-        int[] ts = estado.relogio().eventoLocal();
-        Conta conta = new Conta(id, requisicao.nomeAluno(), saldoInicial);
-        estado.contas().put(id, conta);
+        Conta conta;
+        int[] ts;
+        synchronized (estado) {
+            if (estado.contas().containsKey(id)) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(new Erro("Conta ja existe."));
+            }
+            ts = estado.relogio().eventoLocal();
+            conta = new Conta(id, requisicao.nomeAluno(), saldoInicial);
+            estado.contas().put(id, conta);
+            estado.salvar();
+        }
         estado.registro().registrar("CRIAR_CONTA", ts, detalhes(
                 "id", id, "nomeAluno", requisicao.nomeAluno(), "saldoInicial", saldoInicial));
 
@@ -101,8 +106,12 @@ public class ContasController {
             return contaNaoEncontrada();
         }
 
-        int[] ts = estado.relogio().eventoLocal();
-        conta.creditar(requisicao.valor());
+        int[] ts;
+        synchronized (estado) {
+            ts = estado.relogio().eventoLocal();
+            conta.creditar(requisicao.valor());
+            estado.salvar();
+        }
         estado.registro().registrar("DEPOSITO", ts, detalhes(
                 "id", id, "valor", requisicao.valor(), "novoSaldo", conta.getSaldo()));
 
@@ -110,7 +119,7 @@ public class ContasController {
     }
 
     /**
-     * POST /contas/{id}/sacar. Valida o valor, confere se ha saldo suficiente (400 se nao houver),
+     * POST /contas/{id}/sacar. Valida o valor, confere se ha saldo DISPONIVEL (422 se nao houver),
      * subtrai, avanca o relogio, registra SAQUE e devolve a conta com o vetor novo.
      */
     @PostMapping("/{id}/sacar")
@@ -123,12 +132,16 @@ public class ContasController {
         if (conta == null) {
             return contaNaoEncontrada();
         }
-        if (!conta.temSaldoPara(requisicao.valor())) {
-            return ResponseEntity.badRequest().body(new Erro("Saldo insuficiente."));
+        int[] ts;
+        synchronized (estado) {
+            // Sprint 4: o saque so enxerga o saldo DISPONIVEL (reservas do 2PC ficam de fora).
+            if (!conta.temSaldoPara(requisicao.valor())) {
+                return ResponseEntity.unprocessableEntity().body(new Erro("Saldo insuficiente."));
+            }
+            ts = estado.relogio().eventoLocal();
+            conta.debitar(requisicao.valor());
+            estado.salvar();
         }
-
-        int[] ts = estado.relogio().eventoLocal();
-        conta.debitar(requisicao.valor());
         estado.registro().registrar("SAQUE", ts, detalhes(
                 "id", id, "valor", requisicao.valor(), "novoSaldo", conta.getSaldo()));
 
@@ -161,6 +174,15 @@ public class ContasController {
         }
 
         BigDecimal valor = requisicao.valor();
+        // Lock do estado ANTES do lock do relogio: e a mesma ordem usada pelo 2PC (sem deadlock).
+        synchronized (estado) {
+            return sincronizarComVetor(conta, id, tipo, valor, vetorConhecido);
+        }
+    }
+
+    /** Compara o vetor conhecido pelo app com o atual e aplica a operacao so se forem iguais. */
+    private ResponseEntity<?> sincronizarComVetor(Conta conta, int id, String tipo, BigDecimal valor,
+            int[] vetorConhecido) {
         return estado.relogio().executarSeIgual(vetorConhecido,
                 () -> aplicarOperacaoPendente(conta, tipo, valor),
                 (relacao, vetorAtual) -> {
@@ -189,6 +211,7 @@ public class ContasController {
         } else {
             conta.debitar(valor);
         }
+        estado.salvar();
         estado.registro().registrar("SINCRONIZACAO_OFFLINE", ts, detalhes(
                 "id", conta.getId(), "tipo", tipo, "valor", valor, "novoSaldo", conta.getSaldo()));
         return ResponseEntity.ok(ContaComVetor.de(conta, ts));

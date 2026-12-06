@@ -44,15 +44,16 @@ public class BullyService {
 
     /**
      * Construtor usado pelo Spring: le os tempos de timeout e heartbeat da configuracao e usa o
-     * transporte HTTP real entre as agencias.
+     * transporte HTTP real entre as agencias (com o token interno, Sprint 4).
      */
     @Autowired
     public BullyService(EstadoAgencia estado,
             @Value("${iceibank.bully.timeout-ms:1000}") long timeoutMs,
             @Value("${iceibank.bully.heartbeat-ms:3000}") long heartbeatMs,
-            @Value("${iceibank.bully.habilitado:true}") boolean habilitado) {
+            @Value("${iceibank.bully.habilitado:true}") boolean habilitado,
+            @Value("${iceibank.token-interno:}") String tokenInterno) {
         this(estado.idAgencia(), estado.relogio(), estado.registro(), ConfigAgencias.AGENCIAS,
-                new HttpTransporteBully(Duration.ofMillis(timeoutMs)), habilitado, heartbeatMs);
+                new HttpTransporteBully(Duration.ofMillis(timeoutMs), tokenInterno), habilitado, heartbeatMs);
     }
 
     /**
@@ -177,10 +178,19 @@ public class BullyService {
     /**
      * Trata o anuncio de nova lider: grava quem e a lider, atualiza o relogio com o vetor recebido
      * e registra LIDER_ANUNCIADO.
+     *
+     * <p>Sprint 4: lider anunciada com id MENOR que o meu nao vale. Isso acontece quando uma agencia
+     * sobe antes, se autoproclama e o anuncio chega depois de eu (maior) ja estar no ar. Em vez de
+     * aceitar, registro LIDER_MENOR_REJEITADO e disputo (em outra thread, para responder 200 ja).
      */
     public void receberCoordenador(int liderId, int[] vetorRecebido) {
-        liderAtual.set(liderId);
         int[] vetor = relogio.aoReceber(vetorRecebido);
+        if (liderId < idAgencia) {
+            registro.registrar("LIDER_MENOR_REJEITADO", vetor, detalhes("liderId", liderId, "agencia", idAgencia));
+            executor.execute(this::iniciarEleicao);
+            return;
+        }
+        liderAtual.set(liderId);
         registro.registrar("LIDER_ANUNCIADO", vetor, detalhes("liderId", liderId, "agencia", idAgencia));
     }
 

@@ -1,6 +1,7 @@
 package br.pucminas.icei.iceibank.agencia.service;
 
 import br.pucminas.icei.iceibank.agencia.config.ConfigAgencias.Agencia;
+import br.pucminas.icei.iceibank.agencia.security.TokenInternoFilter;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -19,14 +20,20 @@ class HttpTransporteBully implements TransporteBully {
 
     private final HttpClient cliente;
     private final Duration timeout;
+    private final String tokenInterno;
 
     /**
      * Cria o cliente HTTP com o timeout configurado; passar desse tempo sem resposta significa
-     * "agencia fora do ar".
+     * "agencia fora do ar". O token interno vai em toda mensagem (eleicao e coordenador sao rotas
+     * internas protegidas desde o Sprint 4).
      */
-    HttpTransporteBully(Duration timeout) {
+    HttpTransporteBully(Duration timeout, String tokenInterno) {
         this.timeout = timeout;
-        this.cliente = HttpClient.newBuilder().connectTimeout(timeout).build();
+        this.tokenInterno = tokenInterno;
+        this.cliente = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1) // sem tentativa de upgrade h2c (ver HttpTransporteDoisPC)
+                .connectTimeout(timeout)
+                .build();
     }
 
     /**
@@ -74,6 +81,7 @@ class HttpTransporteBully implements TransporteBully {
         return enviar(HttpRequest.newBuilder(URI.create(url))
                 .timeout(timeout)
                 .header("Content-Type", "application/json")
+                .header(TokenInternoFilter.CABECALHO, tokenInterno)
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build());
     }

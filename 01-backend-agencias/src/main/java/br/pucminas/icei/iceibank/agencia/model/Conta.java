@@ -1,24 +1,40 @@
 package br.pucminas.icei.iceibank.agencia.model;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.math.BigDecimal;
 
 /**
- * Conta bancaria mantida em memoria pela agencia dona dela.
+ * Conta bancaria mantida pela agencia dona dela.
  *
- * <p>Neste sprint nao ha banco de dados: o foco e REST/MVC e o relogio de Lamport.
- * Se o processo da agencia for reiniciado, as contas somem - e o comportamento esperado.
+ * <p>Sprint 4: a conta passa a ter um valor {@code reservado}, travado por transferencias 2PC que
+ * votaram SIM e ainda nao receberam a decisao. So o {@code disponivel} (saldo - reservado) pode
+ * ser gasto; o estado inteiro e gravado em disco pela {@link EstadoAgencia}.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class Conta {
 
     private final int id;
     private final String nomeAluno;
     private BigDecimal saldo;
+    private BigDecimal reservado;
 
-    /** Cria a conta com id, nome do titular e saldo inicial (zero se vier nulo). */
+    /** Cria a conta com id, nome do titular e saldo inicial (zero se vier nulo), sem reservas. */
     public Conta(int id, String nomeAluno, BigDecimal saldoInicial) {
+        this(id, nomeAluno, saldoInicial, BigDecimal.ZERO);
+    }
+
+    /** Usado ao reler a conta do disco: restaura tambem o valor reservado. */
+    @JsonCreator
+    public Conta(@JsonProperty("id") int id,
+            @JsonProperty("nomeAluno") String nomeAluno,
+            @JsonProperty("saldo") BigDecimal saldo,
+            @JsonProperty("reservado") BigDecimal reservado) {
         this.id = id;
         this.nomeAluno = nomeAluno;
-        this.saldo = saldoInicial == null ? BigDecimal.ZERO : saldoInicial;
+        this.saldo = saldo == null ? BigDecimal.ZERO : saldo;
+        this.reservado = reservado == null ? BigDecimal.ZERO : reservado;
     }
 
     /** Devolve o numero da conta. */
@@ -31,9 +47,19 @@ public class Conta {
         return nomeAluno;
     }
 
-    /** Devolve o saldo atual. */
-    public BigDecimal getSaldo() {
+    /** Devolve o saldo atual (inclui o que esta reservado). */
+    public synchronized BigDecimal getSaldo() {
         return saldo;
+    }
+
+    /** Valor travado por transferencias 2PC ainda sem decisao. */
+    public synchronized BigDecimal getReservado() {
+        return reservado;
+    }
+
+    /** O que realmente pode ser gasto agora: saldo menos reservado. */
+    public synchronized BigDecimal getDisponivel() {
+        return saldo.subtract(reservado);
     }
 
     /**
@@ -52,8 +78,24 @@ public class Conta {
         saldo = saldo.subtract(valor);
     }
 
-    /** Diz se o saldo atual cobre o valor pedido (saldo >= valor). */
+    /** Diz se o saldo DISPONIVEL (fora as reservas) cobre o valor pedido. */
     public synchronized boolean temSaldoPara(BigDecimal valor) {
-        return saldo.compareTo(valor) >= 0;
+        return getDisponivel().compareTo(valor) >= 0;
+    }
+
+    /** Fase 1 do 2PC: trava o valor sem debitar. */
+    public synchronized void reservar(BigDecimal valor) {
+        reservado = reservado.add(valor);
+    }
+
+    /** ABORT: devolve o valor travado ao disponivel. */
+    public synchronized void liberarReserva(BigDecimal valor) {
+        reservado = reservado.subtract(valor);
+    }
+
+    /** COMMIT de um debito: o valor travado sai de fato do saldo. */
+    public synchronized void efetivarDebitoReservado(BigDecimal valor) {
+        reservado = reservado.subtract(valor);
+        saldo = saldo.subtract(valor);
     }
 }

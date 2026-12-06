@@ -21,12 +21,20 @@ public final class ConfigAgencias {
      * conseguiria falar com a Agencia 0. Por isso a base parte de 4100, mantendo o OFFSET
      * pessoal como diferenciador entre alunos.
      */
-    public static final int PORTA_BASE = 4100 + OFFSET;
+    public static final int PORTA_BASE = Integer.parseInt(
+            System.getenv().getOrDefault("PORTA_BASE", String.valueOf(4100 + OFFSET)));
+
+    /**
+     * Sprint 4: em containers as agencias se enxergam pelo nome do servico (agencia-0...), entao o
+     * host de cada uma vem de {@code AGENCIAS_HOSTS}; fora de containers tudo e localhost.
+     */
+    private static final List<String> HOSTS = List.of(
+            System.getenv().getOrDefault("AGENCIAS_HOSTS", "localhost,localhost,localhost").split(","));
 
     public static final List<Agencia> AGENCIAS = List.of(
-            new Agencia(0, "http://localhost:" + PORTA_BASE),
-            new Agencia(1, "http://localhost:" + (PORTA_BASE + 1)),
-            new Agencia(2, "http://localhost:" + (PORTA_BASE + 2)));
+            new Agencia(0, "http://" + HOSTS.get(0).trim() + ":" + PORTA_BASE),
+            new Agencia(1, "http://" + HOSTS.get(1).trim() + ":" + (PORTA_BASE + 1)),
+            new Agencia(2, "http://" + HOSTS.get(2).trim() + ":" + (PORTA_BASE + 2)));
 
     /**
      * Construtor privado: a classe so tem constantes e metodos estaticos, nao deve ser instanciada.

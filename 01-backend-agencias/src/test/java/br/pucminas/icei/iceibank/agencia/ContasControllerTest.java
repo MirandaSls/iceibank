@@ -126,8 +126,27 @@ class ContasControllerTest {
         mockMvc.perform(post("/contas/0/sacar").contentType(MediaType.APPLICATION_JSON)
                         .with(TokenDeTeste.deUsuario(jwtService))
                         .content("{\"valor\":40}"))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.erro").value("Saldo insuficiente."));
+    }
+
+    @Test
+    @DisplayName("saque nao pode usar o valor reservado por uma transferencia 2PC em andamento")
+    void saqueRespeitaReserva() throws Exception {
+        mockMvc.perform(post("/contas").contentType(MediaType.APPLICATION_JSON)
+                        .with(TokenDeTeste.deUsuario(jwtService))
+                        .content("{\"id\":0,\"nomeAluno\":\"Ana\",\"saldoInicial\":100}"));
+        estado.contas().get(0).reservar(new java.math.BigDecimal("80"));
+
+        mockMvc.perform(post("/contas/0/sacar").contentType(MediaType.APPLICATION_JSON)
+                        .with(TokenDeTeste.deUsuario(jwtService))
+                        .content("{\"valor\":30}"))
+                .andExpect(status().isUnprocessableEntity());
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/contas/0")
+                        .with(TokenDeTeste.deUsuario(jwtService)))
+                .andExpect(jsonPath("$.reservado").value(80))
+                .andExpect(jsonPath("$.disponivel").value(20));
     }
 
     @Test
