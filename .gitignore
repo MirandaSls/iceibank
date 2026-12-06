@@ -4,8 +4,12 @@ target/
 *.jar
 !.mvn/wrapper/maven-wrapper.jar
 
-# Logs de execucao das agencias (gerados em tempo de execucao)
-01-backend-agencias/data/*.jsonl
+# Estado e logs das agencias (gerados em tempo de execucao)
+01-backend-agencias/data/
+
+# Sprint 4: segredos (TOKEN_INTERNO, JWT, LocalStack) e artefatos das Lambdas
+.env
+serverless/build/
 
 # IDE
 .idea/

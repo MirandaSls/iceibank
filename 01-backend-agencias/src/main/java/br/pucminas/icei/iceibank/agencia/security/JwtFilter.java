@@ -27,6 +27,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * trocadas entre agencias, que nao tem login de usuario, e o app mobile consulta
  * {@code GET /bully/lider} antes de qualquer login. O preco e que qualquer um na rede pode
  * forjar uma mensagem de coordenador e se anunciar lider (discutido na pergunta 5.5).
+ *
+ * <p>No Sprint 4 as rotas internas ({@code /2pc/**}, eleicao e coordenador do Bully) passam a ser
+ * protegidas por outro filtro, o {@link TokenInternoFilter} (segredo compartilhado entre agencias) .
  */
 @Component
 public class JwtFilter extends OncePerRequestFilter {
@@ -81,12 +84,16 @@ public class JwtFilter extends OncePerRequestFilter {
         cadeia.doFilter(requisicao, resposta);
     }
 
-    /** Diz se a rota dispensa token: preflight CORS (OPTIONS), /auth/*, /bully/* e /error. */
+    /**
+     * Diz se a rota dispensa JWT: preflight CORS (OPTIONS), /auth/*, /bully/*, /2pc/* (protegidas
+     * pelo token interno) e /error.
+     */
     private boolean rotaPublica(HttpServletRequest requisicao) {
         String caminho = requisicao.getRequestURI();
         return HttpMethod.OPTIONS.matches(requisicao.getMethod())
                 || caminho.startsWith("/auth/")
                 || caminho.startsWith("/bully/")
+                || caminho.startsWith("/2pc/")
                 || caminho.equals("/error");
     }
 

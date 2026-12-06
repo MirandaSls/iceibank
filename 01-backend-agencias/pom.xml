@@ -13,9 +13,9 @@
 
   <groupId>br.pucminas.icei</groupId>
   <artifactId>iceibank-agencia</artifactId>
-  <version>2.0.0</version>
+  <version>4.0.0</version>
   <name>iceibank-agencia</name>
-  <description>Agencia do ICEIBank - Sprint 2 (REST/MVC + Mensageria RabbitMQ + Relogio Vetorial)</description>
+  <description>Agencia do ICEIBank - Sprint 4 (2PC, persistencia, Docker e LocalStack)</description>
 
   <properties>
     <java.version>21</java.version>

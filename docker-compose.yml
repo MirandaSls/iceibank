@@ -1,20 +1,69 @@
-# RabbitMQ local do ICEIBank (Sprint 2).
-#   docker compose up -d      sobe o broker
-#   docker compose down       para (as mensagens duraveis ficam no volume)
-#   docker compose down -v    para e apaga o volume (zera filas e mensagens)
-# Painel de administracao: http://localhost:15672  (guest / guest)
+# ICEIBank - Sprint 4: 3 agencias em containers, RabbitMQ (Sprint 2) e LocalStack (Parte F).
+#
+#   docker compose up --build -d                    agencias + RabbitMQ
+#   docker compose --profile nuvem up --build -d    + LocalStack (comprovantes na nuvem local)
+#   docker compose down                             para tudo (os volumes preservam o estado)
+#   docker compose down -v                          para e APAGA os volumes (zera contas)
+#
+# Segredos ficam no .env (fora do git). Modelo: .env.example.
+# Portas: cada agencia escuta 4145+id dentro do container (mesma porta do frontend e do app) e
+# tambem e publicada em 4000+id, as portas usadas nos comandos do roteiro.
+
+x-agencia: &agencia
+  build: ./01-backend-agencias
+  restart: on-failure # a queda injetada (Parte D) vira reinicio automatico
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+  environment: &ambiente
+    TOKEN_INTERNO: ${TOKEN_INTERNO:?defina TOKEN_INTERNO no arquivo .env}
+    ICEIBANK_JWT_SECRET: ${ICEIBANK_JWT_SECRET:?defina ICEIBANK_JWT_SECRET no arquivo .env}
+    PORTA_BASE: "4145"
+    AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
+    RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+    # Nuvem local (Parte F). Com SNS_TOPIC_ARN vazio a agencia nao publica eventos.
+    AWS_ENDPOINT_URL: http://localstack:4566
+    AWS_REGION: us-east-1
+    AWS_ACCESS_KEY_ID: test
+    AWS_SECRET_ACCESS_KEY: test
+    SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
+
 services:
+  agencia-0:
+    <<: *agencia
+    environment:
+      <<: *ambiente
+      AGENCIA_ID: "0"
+      FALHA_2PC: "${FALHA_2PC_0:-}"
+    ports: ["4145:4145", "4000:4145"]
+    volumes: ["dados-0:/dados"]
+
+  agencia-1:
+    <<: *agencia
+    environment:
+      <<: *ambiente
+      AGENCIA_ID: "1"
+      FALHA_2PC: "${FALHA_2PC_1:-}"
+    ports: ["4146:4146", "4001:4146"]
+    volumes: ["dados-1:/dados"]
+
+  agencia-2:
+    <<: *agencia
+    environment:
+      <<: *ambiente
+      AGENCIA_ID: "2"
+      FALHA_2PC: "${FALHA_2PC_2:-}"
+    ports: ["4147:4147", "4002:4147"]
+    volumes: ["dados-2:/dados"]
+
+  # Sprint 2: o consumidor de creditos e a dead-letter queue continuam funcionando.
   rabbitmq:
     image: rabbitmq:3-management
-    container_name: rabbitmq-iceibank
-    ports:
-      - "5672:5672"     # AMQP (as agencias conectam aqui)
-      - "15672:15672"   # painel web
+    ports: ["5672:5672", "15672:15672"]
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
-    volumes:
-      - rabbitmq-dados:/var/lib/rabbitmq
+    volumes: ["rabbitmq-dados:/var/lib/rabbitmq"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -22,5 +71,19 @@ services:
       retries: 6
     restart: unless-stopped
 
+  localstack:
+    profiles: ["nuvem"] # so sobe com: docker compose --profile nuvem up
+    image: localstack/localstack
+    ports: ["4566:4566"]
+    environment:
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock # o LocalStack cria containers para executar as Lambdas
+      - ./localstack:/scripts:ro
+      - ./serverless:/serverless:ro
+
 volumes:
+  dados-0:
+  dados-1:
+  dados-2:
   rabbitmq-dados:
